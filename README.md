@@ -43,6 +43,16 @@ $client->sendEmail([
     'text' => 'Attached.',
     'attachments' => [Attachment::fromFile('/path/invoice.pdf')],
 ], idempotencyKey: 'invoice-1042');  // a retry within 24 hours does not send twice
+
+// Large files, or the same file for many emails: upload once, attach by id for 24 hours
+$upload = $client->createUpload('/path/catalog.pdf');
+$client->sendEmail([
+    'from' => 'sales@yourdomain.com',
+    'to' => 'user@example.com',
+    'subject' => 'Our catalog',
+    'text' => 'Attached.',
+    'attachments' => [['upload_id' => $upload['upload_id']]],
+]);
 ```
 
 ## Batch: up to 100 different emails in one call
@@ -109,9 +119,11 @@ $event = json_decode($body, true);  // "accepted_by_postfix", "bounced", "compla
 | `listSuppressions()`, `addSuppression()`, `deleteSuppression()` | `/suppressions` |
 | `listWebhooks()`, `createWebhook()`, `deleteWebhook()` | `/webhooks` |
 | `listTemplates()`, `createTemplate()`, `getTemplate()`, `updateTemplate()`, `deleteTemplate()` | `/templates` |
-| `listInboundMessages()`, `getInboundMessage()`, `downloadInboundAttachment()`, `downloadInboundRaw()` | `/inbound` |
+| `listInboundMessages()`, `getInboundMessage($id, $markRead)`, `downloadInboundAttachment()`, `downloadInboundRaw()` | `/inbound` (reading leaves a message unread unless `$markRead`) |
+| `markInboundRead()`, `markInboundUnread()`, `replyToInboundMessage($id, ['text' => ...])` | Read state and replies in the same conversation |
 | `listSmtpPasswords()`, `createSmtpPassword($domain, $name)`, `deleteSmtpPassword()` | `/smtp-passwords` (the new password is returned once) |
-| `listApiKeys()`, `createApiKey($name, $access, $domain)`, `revokeApiKey()` | `/api-keys` (needs Full access) |
+| `listApiKeys()`, `createApiKey($name, $access, $domain, $address)`, `revokeApiKey()` | `/api-keys` (needs Full access; `$address` limits a key to one address) |
+| `createUpload($path)`, `createUploadLink()` | `/uploads`, `/upload-links` (a one-time link accepts one file for 15 minutes without the key) |
 
 Full API: [zasend.com/docs](https://zasend.com/docs) · OpenAPI: [zasend.com/api/v1/openapi.json](https://zasend.com/api/v1/openapi.json)
 

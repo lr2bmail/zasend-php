@@ -17,7 +17,7 @@ use ZaSend\Exception\ZaSendException;
 final class ZaSend
 {
     public const DEFAULT_BASE_URL = 'https://zasend.com/api/v1';
-    public const VERSION = '0.2.0';
+    public const VERSION = '0.5.0';
 
     private string $apiKey;
     private string $baseUrl;
@@ -119,10 +119,17 @@ final class ZaSend
         return $this->request('GET', '/webhooks');
     }
 
-    /** @param string[] $events */
-    public function createWebhook(string $url, array $events): array
+    /**
+     * @param string[] $events
+     * @param string|null $domain Send only this domain's events (default: all domains)
+     */
+    public function createWebhook(string $url, array $events, ?string $domain = null): array
     {
-        return $this->request('POST', '/webhooks', ['url' => $url, 'events' => array_values($events)]);
+        $body = ['url' => $url, 'events' => array_values($events)];
+        if ($domain !== null && $domain !== '') {
+            $body['domain'] = $domain;
+        }
+        return $this->request('POST', '/webhooks', $body);
     }
 
     public function deleteWebhook(string $webhookId): void
@@ -194,11 +201,31 @@ final class ZaSend
     /**
      * @param string|string[]|null $access "sending", "agent", "full" (default) or a list of permissions
      * @param string|null $domain limit the key to one verified domain
+     * @param string|null $address limit the key to one address on that domain (for an AI agent)
      * The new key is in "key" and returned only once.
      */
-    public function createApiKey(string $name, $access = null, ?string $domain = null): array
+    public function createApiKey(string $name, $access = null, ?string $domain = null, ?string $address = null): array
     {
-        return $this->request('POST', '/api-keys', ['name' => $name, 'access' => $access, 'domain' => $domain]);
+        return $this->request('POST', '/api-keys', ['name' => $name, 'access' => $access, 'domain' => $domain, 'address' => $address]);
+    }
+
+    /**
+     * Upload a file once and attach it to any number of emails for 24 hours as ['upload_id' => ...].
+     * Returns upload_id, filename, content_type, size and expires_at.
+     */
+    public function createUpload(string $path, ?string $filename = null): array
+    {
+        $data = @file_get_contents($path);
+        if ($data === false) {
+            throw new ZaSendException('Cannot read file: ' . $path);
+        }
+        return $this->request('POST', '/uploads', null, [], false, ['name' => $filename ?? basename($path), 'data' => $data]);
+    }
+
+    /** A one-time link that accepts one file for 15 minutes without the API key. */
+    public function createUploadLink(): array
+    {
+        return $this->request('POST', '/upload-links');
     }
 
     public function revokeApiKey(string $keyId): void
@@ -207,9 +234,29 @@ final class ZaSend
     }
 
     /** A received message with its text, HTML and attachment list (no file content). */
-    public function getInboundMessage(string $messageId): array
+    /** It stays unread unless $markRead is true. */
+    public function getInboundMessage(string $messageId, bool $markRead = false): array
     {
-        return $this->request('GET', '/inbound/' . rawurlencode($messageId));
+        return $this->request('GET', '/inbound/' . rawurlencode($messageId) . ($markRead ? '?mark_read=1' : ''));
+    }
+
+    public function markInboundRead(string $messageId): array
+    {
+        return $this->request('POST', '/inbound/' . rawurlencode($messageId) . '/read');
+    }
+
+    public function markInboundUnread(string $messageId): array
+    {
+        return $this->request('POST', '/inbound/' . rawurlencode($messageId) . '/unread');
+    }
+
+    /**
+     * Reply in the same conversation; recipient and "Re:" subject are filled in.
+     * $reply: text, html, from, cc, bcc, subject, mark_read (default true).
+     */
+    public function replyToInboundMessage(string $messageId, array $reply, ?string $idempotencyKey = null): array
+    {
+        return $this->request('POST', '/inbound/' . rawurlencode($messageId) . '/reply', $reply, $this->idempotency($idempotencyKey));
     }
 
     /** The bytes of one attachment of a received message; $index is the attachment id. */
@@ -240,7 +287,10 @@ final class ZaSend
      * @param array<string,string> $extraHeaders
      * @return mixed
      */
-    private function request(string $method, string $path, ?array $body = null, array $extraHeaders = [], bool $binary = false)
+    /**
+     * @param array{name:string,data:string}|null $file sent as multipart form data in a field named "file"
+     */
+    private function request(string $method, string $path, ?array $body = null, array $extraHeaders = [], bool $binary = false, ?array $file = null)
     {
         $headers = $extraHeaders + [
             'Authorization' => 'Bearer ' . $this->apiKey,
@@ -248,7 +298,15 @@ final class ZaSend
             'User-Agent' => 'zasend-php/' . self::VERSION,
         ];
         $payload = null;
-        if ($body !== null) {
+        if ($file !== null) {
+            $boundary = 'zasend-' . bin2hex(random_bytes(12));
+            $name = str_replace(['"', "\r", "\n"], '', $file['name']);
+            $headers['Content-Type'] = 'multipart/form-data; boundary=' . $boundary;
+            $payload = "--{$boundary}\r\n"
+                . "Content-Disposition: form-data; name=\"file\"; filename=\"{$name}\"\r\n"
+                . "Content-Type: application/octet-stream\r\n\r\n"
+                . $file['data'] . "\r\n--{$boundary}--\r\n";
+        } elseif ($body !== null) {
             $headers['Content-Type'] = 'application/json';
             $payload = json_encode(self::dropNulls($body), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
         }

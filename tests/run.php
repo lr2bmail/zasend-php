@@ -121,6 +121,22 @@ check(!Webhook::verifySignatureV2($body, 's3cret', $v2, 300, 1700001000), 'v2 to
 check(!Webhook::verifySignatureV2($body . ' ', 's3cret', $v2, 300, 1700000100), 'v2 body changed');
 check(!Webhook::verifySignatureV2($body, 's3cret', 'garbage', 300, 1700000100), 'v2 malformed');
 
+// Inbox: read state and replies
+fake(200, '{"id":"m1"}', $seen)->getInboundMessage('m1', true);
+check($seen['url'] === 'https://api.test/v1/inbound/m1?mark_read=1', 'get inbound mark read');
+fake(200, '{"read":true}', $seen)->markInboundRead('m1');
+check($seen['method'] === 'POST' && $seen['url'] === 'https://api.test/v1/inbound/m1/read', 'mark read');
+fake(200, '{"read":false}', $seen)->markInboundUnread('m1');
+check($seen['url'] === 'https://api.test/v1/inbound/m1/unread', 'mark unread');
+fake(202, '{"message_id":"x"}', $seen)->replyToInboundMessage('m1', ['text' => 'Thanks', 'mark_read' => false]);
+check($seen['url'] === 'https://api.test/v1/inbound/m1/reply' && json_decode($seen['payload'], true) === ['text' => 'Thanks', 'mark_read' => false], 'reply');
+
+// Webhooks: optional domain
+fake(201, '{"id":"w1"}', $seen)->createWebhook('https://h.test/a', ['bounced']);
+check(json_decode($seen['payload'], true) === ['url' => 'https://h.test/a', 'events' => ['bounced']], 'create webhook all domains');
+fake(201, '{"id":"w2"}', $seen)->createWebhook('https://h.test/b', ['bounced'], 'acme.com');
+check(json_decode($seen['payload'], true) === ['url' => 'https://h.test/b', 'events' => ['bounced'], 'domain' => 'acme.com'], 'create webhook one domain');
+
 // SMTP passwords, API keys, inbox list
 fake(200, '{"smtp_passwords":[]}', $seen)->listSmtpPasswords('acme.com');
 check($seen['method'] === 'GET' && $seen['url'] === 'https://api.test/v1/smtp-passwords?domain=acme.com', 'list smtp passwords');
@@ -144,6 +160,25 @@ try {
 } catch (ApiException $e) {
     check($e->getStatusCode() === 403 && $e->getMissingPermission() === 'inbound', 'missing permission on the exception');
 }
+
+// uploads, upload links, key for one address
+$tmp = tempnam(sys_get_temp_dir(), 'zs');
+file_put_contents($tmp, "%PDF-1.4 test");
+fake(201, '{"upload_id":"up_1"}', $seen)->createUpload($tmp, 'invoice.pdf');
+check($seen['method'] === 'POST' && $seen['url'] === 'https://api.test/v1/uploads', 'create upload url');
+check(strpos($seen['headers']['Content-Type'], 'multipart/form-data; boundary=') === 0, 'create upload is multipart');
+check(strpos($seen['payload'], 'filename="invoice.pdf"') !== false && strpos($seen['payload'], "%PDF-1.4 test") !== false, 'create upload body');
+unlink($tmp);
+try {
+    fake(201, '{}', $seen)->createUpload('/no/such/file.pdf');
+    check(false, 'missing file throws');
+} catch (ZaSendException $e) {
+    check(strpos($e->getMessage(), 'Cannot read file') === 0, 'missing file message');
+}
+fake(201, '{"upload_id":"up_2","upload_url":"https://zasend.com/api/v1/uploads/t"}', $seen)->createUploadLink();
+check($seen['method'] === 'POST' && $seen['url'] === 'https://api.test/v1/upload-links' && $seen['payload'] === null, 'create upload link');
+fake(201, '{"key":"zs_live_z"}', $seen)->createApiKey('Agent', 'agent', 'acme.com', 'support@acme.com');
+check(json_decode($seen['payload'], true) === ['name' => 'Agent', 'access' => 'agent', 'domain' => 'acme.com', 'address' => 'support@acme.com'], 'create api key for one address');
 
 echo ($failures === 0 ? 'OK' : 'FAILED') . " ($count checks, $failures failed)\n";
 exit($failures === 0 ? 0 : 1);
